@@ -853,12 +853,13 @@ function LoginScreen({ onLogin }) {
 const ALT_EVENTUALE = 'Non necessario';
 const tipoAlt = (desc, imp) => {
   if (!desc) return 'certo';
-  if (desc === ALT_EVENTUALE && Number(imp) === 0) return 'eventuale';
+  if (desc === ALT_EVENTUALE) return 'eventuale';
   if (desc.startsWith('+ ')) return 'supplemento';
   return 'alternativa';
 };
 const rangeVoce = (imp, altDesc, altImp) => {
   const a = Number(imp) || 0;
+  if (altDesc === ALT_EVENTUALE) return [0, a];           // "solo se serve": da 0 al prezzo pieno
   if (!altDesc || altImp == null || altImp === '') return [a, a];
   const b = Number(altImp) || 0;
   return [Math.min(a, b), Math.max(a, b)];
@@ -1815,7 +1816,7 @@ function RiunitoPage({ utenteAuth }) {
     setSaving(true);
     await apiFetch("/api/piani", { method:"POST", body:JSON.stringify({...nuovoPiano, paziente_id: paziente.id,
       alt_descrizione: nuovoPiano.alt_descrizione||null,
-      alt_importo: nuovoPiano.alt_importo ? parseFloat(nuovoPiano.alt_importo) : null,
+      alt_importo: (nuovoPiano.alt_importo!=null && nuovoPiano.alt_importo!=='') ? parseFloat(nuovoPiano.alt_importo) : null,
     }) });
     await ricaricaPiani(paziente.id);
     setNuovoPiano({descrizione:"",prezzo:"",medico_nome:"",prestazione_id:null,alt_descrizione:null,alt_importo:null});
@@ -1831,7 +1832,7 @@ function RiunitoPage({ utenteAuth }) {
       .map(p=>{
         const sel=nuovoPrevR.pianoSel[p.id];
         return {descrizione:p.descrizione, importo:parseFloat(sel?.importo??p.prezzo)||0, opzione:null,
-          alt_descrizione:sel?.alt_descrizione||null, alt_importo:sel?.alt_importo?parseFloat(sel.alt_importo):null};
+          alt_descrizione:sel?.alt_descrizione||null, alt_importo:(sel?.alt_importo!=null && sel.alt_importo!=='')?parseFloat(sel.alt_importo):null};
       });
     const manualiVoci = nuovoPrevR.voci.filter(v=>v.descrizione).map(v=>({
       descrizione:v.descrizione, importo:parseFloat(v.importo)||0, opzione:v.opzione||null
@@ -1938,7 +1939,7 @@ function RiunitoPage({ utenteAuth }) {
           prezzo_concordato: prezzo,
           note:              formLav.note||null,
           alt_descrizione:   formLav.alt_descrizione||null,
-          alt_importo:       formLav.alt_importo?parseFloat(formLav.alt_importo):null,
+          alt_importo:       (formLav.alt_importo!=null && formLav.alt_importo!=='')?parseFloat(formLav.alt_importo):null,
         })
       })
     ));
@@ -1976,8 +1977,8 @@ function RiunitoPage({ utenteAuth }) {
     const vRiga = vRigaStampa;
 
     const vociComuni = allVoci.filter(v => !v.opzione);
-    const totComuneMin = vociComuni.reduce((s,v)=>s+Math.min(Number(v.importo),v.alt_importo!=null?Number(v.alt_importo):Number(v.importo)),0);
-    const totComuneMax = vociComuni.reduce((s,v)=>s+Math.max(Number(v.importo),v.alt_importo!=null?Number(v.alt_importo):Number(v.importo)),0);
+    const totComuneMin = vociComuni.reduce((s,v)=>s+rangeVoce(v.importo,v.alt_descrizione,v.alt_importo)[0],0);
+    const totComuneMax = vociComuni.reduce((s,v)=>s+rangeVoce(v.importo,v.alt_descrizione,v.alt_importo)[1],0);
     const hasAltComune = vociComuni.some(v=>v.alt_descrizione);
     const eur2 = (n) => '€' + Number(n).toLocaleString('it-IT',{minimumFractionDigits:2,maximumFractionDigits:2});
     const fmtRange = (min,max) => Math.abs(min-max)<0.005 ? eur2(min) : `da ${eur2(min)} a ${eur2(max)}`;
@@ -4427,8 +4428,8 @@ function SchedaPaz({ pazienteId, onBack, inlineMode=false }) {
     const vRiga = vRigaStampa;
 
     const vociComuni = allVoci.filter(v=>!v.opzione);
-    const totComuneMin = vociComuni.reduce((s,v)=>s+Math.min(Number(v.importo),v.alt_importo!=null?Number(v.alt_importo):Number(v.importo)),0);
-    const totComuneMax = vociComuni.reduce((s,v)=>s+Math.max(Number(v.importo),v.alt_importo!=null?Number(v.alt_importo):Number(v.importo)),0);
+    const totComuneMin = vociComuni.reduce((s,v)=>s+rangeVoce(v.importo,v.alt_descrizione,v.alt_importo)[0],0);
+    const totComuneMax = vociComuni.reduce((s,v)=>s+rangeVoce(v.importo,v.alt_descrizione,v.alt_importo)[1],0);
     const hasAltComune = vociComuni.some(v=>v.alt_descrizione);
     const eur2 = (n) => '€' + Number(n).toLocaleString('it-IT',{minimumFractionDigits:2,maximumFractionDigits:2});
     const fmtRange = (min,max) => Math.abs(min-max)<0.005 ? eur2(min) : `da ${eur2(min)} a ${eur2(max)}`;
@@ -4633,7 +4634,7 @@ function SchedaPaz({ pazienteId, onBack, inlineMode=false }) {
           importo: parseFloat(sel?.importo ?? p.prezzo) || 0,
           opzione: null,
           alt_descrizione: sel?.alt_descrizione || null,
-          alt_importo: sel?.alt_importo ? parseFloat(sel.alt_importo) : null,
+          alt_importo: (sel?.alt_importo!=null && sel.alt_importo!=='') ? parseFloat(sel.alt_importo) : null,
         };
       });
     // Voci manuali (protesica per opzione)
@@ -4756,7 +4757,7 @@ function SchedaPaz({ pazienteId, onBack, inlineMode=false }) {
           prezzo_concordato: prezzo,
           note:              formLav.note || null,
           alt_descrizione:   formLav.alt_descrizione || null,
-          alt_importo:       formLav.alt_importo ? parseFloat(formLav.alt_importo) : null,
+          alt_importo:       (formLav.alt_importo!=null && formLav.alt_importo!=='') ? parseFloat(formLav.alt_importo) : null,
         })
       })
     ));
@@ -5345,7 +5346,7 @@ function SchedaPaz({ pazienteId, onBack, inlineMode=false }) {
               <button className="btn btn-sm btn-secondary" onClick={generaPreventivo} disabled={saving||!piani.some(l=>l.stato==="da_fare")}><I n="clipboard" s={12}/> Da piano</button>
               <button className="btn btn-sm btn-primary" onClick={()=>{
                 const pianoSel={};
-                piani.filter(p=>p.stato==='da_fare').forEach(p=>{pianoSel[p.id]={selected:true,importo:String(p.prezzo??''),alt_descrizione:p.alt_descrizione||null,alt_importo:p.alt_importo?String(p.alt_importo):null};});
+                piani.filter(p=>p.stato==='da_fare').forEach(p=>{pianoSel[p.id]={selected:true,importo:String(p.prezzo??''),alt_descrizione:p.alt_descrizione||null,alt_importo:p.alt_importo!=null?String(p.alt_importo):null};});
                 setPrevListinoQ(''); setPrevListinoFocus(false);
                 setNuovoPrev({opzioni:['A'],activeTab:'comune',pianoSel,voci:[]});
                 setShowAddPrev(true);
@@ -5361,8 +5362,8 @@ function SchedaPaz({ pazienteId, onBack, inlineMode=false }) {
               const vociComuni = voci.filter(v=>!v.opzione);
               const opColors = {A:'#3b82f6',B:'#10b981',C:'#f59e0b',D:'#8b5cf6'};
               // Totale comune: somma min e max per gestire le alternative
-              const totComuneMin = vociComuni.reduce((s,v)=>s+Math.min(Number(v.importo),v.alt_importo!=null?Number(v.alt_importo):Number(v.importo)),0);
-              const totComuneMax = vociComuni.reduce((s,v)=>s+Math.max(Number(v.importo),v.alt_importo!=null?Number(v.alt_importo):Number(v.importo)),0);
+              const totComuneMin = vociComuni.reduce((s,v)=>s+rangeVoce(v.importo,v.alt_descrizione,v.alt_importo)[0],0);
+              const totComuneMax = vociComuni.reduce((s,v)=>s+rangeVoce(v.importo,v.alt_descrizione,v.alt_importo)[1],0);
               const hasAlt = vociComuni.some(v=>v.alt_descrizione);
               // Calcola min/max totale per opzione
               const totOpzione = (op) => {
