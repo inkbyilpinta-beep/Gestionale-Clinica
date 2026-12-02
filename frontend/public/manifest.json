@@ -1,0 +1,11 @@
+{
+  "name": "Gestionale Clinica Sardent",
+  "short_name": "Sardent",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#F7F9FA",
+  "theme_color": "#2B7A85",
+  "icons": [
+    { "src": "/app-icon.png", "sizes": "1663x1668", "type": "image/png", "purpose": "any" }
+  ]
+}

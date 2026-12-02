@@ -1,0 +1,29 @@
+# Segreti — MAI in git
+.env
+.env.*
+!.env.example
+
+# Dipendenze e build
+node_modules/
+dist/
+
+# Materiale acquistato / importazioni (non è codice)
+consensi_import/
+
+# Configurazioni locali degli assistenti AI
+.claude/
+.codex/
+.agents/
+skills-lock.json
+
+# Backup e dump database
+*.sql.gz
+*.dump
+
+# Log e file di sistema
+*.log
+npm-debug.log*
+.DS_Store
+
+# Config PM2 reale (contiene valori del server)
+ecosystem.config.js
