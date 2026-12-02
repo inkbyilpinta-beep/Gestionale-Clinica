@@ -3841,6 +3841,8 @@ function SchedaPaz({ pazienteId, onBack, inlineMode=false }) {
   const [certMedicoSP, setCertMedicoSP] = useState('');
   const [certDateSP, setCertDateSP] = useState([new Date().toISOString().slice(0,10)]);
   const [certDataInputSP, setCertDataInputSP] = useState(new Date().toISOString().slice(0,10));
+  // Orario per giorno del certificato: { 'AAAA-MM-GG': { on, dalle, alle } }
+  const [certOrariSP, setCertOrariSP] = useState({});
   const [appuntamentiPaz, setAppuntamentiPaz] = useState([]);
   const [riunitiListSP, setRiunitiListSP] = useState([]);
   const [showNewAppSP, setShowNewAppSP] = useState(false);
@@ -4228,6 +4230,7 @@ function SchedaPaz({ pazienteId, onBack, inlineMode=false }) {
   const apriCertificatoSP = async () => {
     const d = new Date().toISOString().slice(0, 10);
     setCertDateSP([d]);
+    setCertOrariSP({ [d]: orarioDaVisiteSP(d) });
     setCertDataInputSP(d);
     setCertMedicoSP(formRx.medico_nome || '');
     setShowCertSP(true);
@@ -4243,11 +4246,28 @@ function SchedaPaz({ pazienteId, onBack, inlineMode=false }) {
     } catch {}
   };
 
+  // Orario precompilato dalle visite in agenda di quel giorno (prima entrata → ultima uscita)
+  const orarioDaVisiteSP = (d) => {
+    const app = appuntamentiPaz.filter(a => a.stato !== 'cancellato' && a.data?.slice(0,10) === d && a.start_time);
+    if (!app.length) return { on:false, dalle:'', alle:'' };
+    const hhmm = (t) => String(t||'').slice(0,5);
+    const dalle = app.map(a => hhmm(a.start_time)).sort()[0];
+    const alle  = app.map(a => hhmm(a.end_time)).filter(Boolean).sort().slice(-1)[0] || '';
+    return { on:true, dalle, alle };
+  };
   const aggiungiCertDataSP = (d) => {
     if (!d || certDateSP.includes(d)) return;
     setCertDateSP(prev => [...prev, d].sort());
+    setCertOrariSP(prev => ({ ...prev, [d]: orarioDaVisiteSP(d) }));
   };
-  const rimuoviCertDataSP = (d) => setCertDateSP(prev => prev.filter(x => x !== d));
+  const rimuoviCertDataSP = (d) => {
+    setCertDateSP(prev => prev.filter(x => x !== d));
+    setCertOrariSP(prev => { const n = { ...prev }; delete n[d]; return n; });
+  };
+  const setOrarioCertSP = (d, campo, valore) =>
+    setCertOrariSP(prev => ({ ...prev, [d]: { ...(prev[d] || { on:false, dalle:'', alle:'' }), [campo]: valore } }));
+  // Giorni con orario attivo ma "alle" prima di "dalle"
+  const certOrariErrati = certDateSP.filter(d => { const o = certOrariSP[d]; return o?.on && o.dalle && o.alle && o.alle <= o.dalle; });
 
   const stampaCertificatoSP = () => {
     const esc = htmlEsc;
@@ -4259,15 +4279,23 @@ function SchedaPaz({ pazienteId, onBack, inlineMode=false }) {
 
     const giorni = [...certDateSP].sort();
     const fmt = (d) => new Date(d + 'T12:00:00').toLocaleDateString('it-IT');
+    // Orario del giorno (se attivo): "dalle ore X alle ore Y" / "dalle ore X" / "fino alle ore Y"
+    const orarioTxt = (d) => {
+      const o = certOrariSP[d];
+      if (!o?.on || (!o.dalle && !o.alle)) return '';
+      if (o.dalle && o.alle) return ` dalle ore ${esc(o.dalle)} alle ore ${esc(o.alle)}`;
+      return o.dalle ? ` dalle ore ${esc(o.dalle)}` : ` fino alle ore ${esc(o.alle)}`;
+    };
+    const conOrari = giorni.some(d => orarioTxt(d));
     const unGiorno = 24*60*60*1000;
-    const contiguo = giorni.length > 1 && giorni.every((d, i) => i === 0 ||
+    const contiguo = !conOrari && giorni.length > 1 && giorni.every((d, i) => i === 0 ||
       (new Date(d+'T12:00:00') - new Date(giorni[i-1]+'T12:00:00')) === unGiorno);
 
     let headerLabel, frasePeriodo, chiusura;
     if (giorni.length <= 1) {
       const d = fmt(giorni[0]);
       headerLabel = `Data: <strong>${d}</strong>`;
-      frasePeriodo = `in data <strong>${d}</strong>`;
+      frasePeriodo = `in data <strong>${d}${orarioTxt(giorni[0])}</strong>`;
       chiusura = 'nella suddetta giornata';
     } else if (contiguo) {
       const dal = fmt(giorni[0]), al = fmt(giorni[giorni.length-1]);
@@ -4276,8 +4304,9 @@ function SchedaPaz({ pazienteId, onBack, inlineMode=false }) {
       chiusura = 'nel suddetto periodo';
     } else {
       const lista = giorni.map(fmt).join(', ');
+      const listaOrari = giorni.map(d => `<strong>${fmt(d)}${orarioTxt(d)}</strong>`).join(', ');
       headerLabel = `Date: <strong>${lista}</strong>`;
-      frasePeriodo = `nelle seguenti date: <strong>${lista}</strong>`;
+      frasePeriodo = `nelle seguenti date: ${listaOrari}`;
       chiusura = 'nelle suddette giornate';
     }
 
@@ -6003,13 +6032,27 @@ function SchedaPaz({ pazienteId, onBack, inlineMode=false }) {
                 <div className="form-group mb2">
                   <label className="form-label">Giorni certificati <span style={{fontWeight:400,color:'var(--text3)',fontSize:11}}>(uno o più)</span></label>
                   {certDateSP.length > 0 && (
-                    <div style={{display:'flex',flexWrap:'wrap',gap:6,marginBottom:8}}>
-                      {[...certDateSP].sort().map(d => (
-                        <span key={d} style={{display:'inline-flex',alignItems:'center',gap:5,fontSize:12,padding:'4px 8px',background:'white',border:'1px solid #BAE6FD',borderRadius:6}}>
-                          {new Date(d+'T12:00:00').toLocaleDateString('it-IT')}
-                          <button type="button" onClick={()=>rimuoviCertDataSP(d)} style={{background:'none',border:'none',cursor:'pointer',color:'var(--text3)',fontSize:13,lineHeight:1,padding:0}}>×</button>
-                        </span>
-                      ))}
+                    <div style={{display:'flex',flexDirection:'column',gap:6,marginBottom:8}}>
+                      {[...certDateSP].sort().map(d => {
+                        const o = certOrariSP[d] || { on:false, dalle:'', alle:'' };
+                        const errato = certOrariErrati.includes(d);
+                        return (
+                          <div key={d} style={{display:'flex',alignItems:'center',flexWrap:'wrap',gap:8,fontSize:12,padding:'6px 10px',background:'white',border:`1px solid ${errato?'#FCA5A5':'#BAE6FD'}`,borderRadius:6}}>
+                            <strong style={{minWidth:78}}>{new Date(d+'T12:00:00').toLocaleDateString('it-IT')}</strong>
+                            <label style={{display:'inline-flex',alignItems:'center',gap:4,cursor:'pointer',color:o.on?'var(--text)':'var(--text3)'}}>
+                              <input type="checkbox" checked={!!o.on} onChange={e=>setOrarioCertSP(d,'on',e.target.checked)}/> Orario
+                            </label>
+                            {o.on && (<>
+                              <span style={{color:'var(--text3)'}}>dalle</span>
+                              <input type="time" className="form-input" style={{width:100,fontSize:12,padding:'3px 6px'}} value={o.dalle} onChange={e=>setOrarioCertSP(d,'dalle',e.target.value)}/>
+                              <span style={{color:'var(--text3)'}}>alle</span>
+                              <input type="time" className="form-input" style={{width:100,fontSize:12,padding:'3px 6px'}} value={o.alle} onChange={e=>setOrarioCertSP(d,'alle',e.target.value)}/>
+                            </>)}
+                            {errato && <span style={{color:'#B91C1C',fontSize:11}}>"alle" deve essere dopo "dalle"</span>}
+                            <button type="button" title="Rimuovi giorno" onClick={()=>rimuoviCertDataSP(d)} style={{marginLeft:'auto',background:'none',border:'none',cursor:'pointer',color:'var(--text3)',fontSize:15,lineHeight:1,padding:0}}>×</button>
+                          </div>
+                        );
+                      })}
                     </div>
                   )}
                   <div style={{display:'flex',gap:6}}>
@@ -6038,7 +6081,7 @@ function SchedaPaz({ pazienteId, onBack, inlineMode=false }) {
                 <div style={{fontSize:12,color:'var(--text3)',marginBottom:10}}>Paziente: <strong>{paz?.cognome} {paz?.nome}</strong></div>
                 <div className="flex gap2">
                   <button type="button" className="btn btn-secondary btn-sm" onClick={()=>setShowCertSP(false)}>Annulla</button>
-                  <button type="button" className="btn btn-primary btn-sm" disabled={certDateSP.length===0} onClick={stampaCertificatoSP}><I n="printer" s={11}/> Stampa certificato</button>
+                  <button type="button" className="btn btn-primary btn-sm" disabled={certDateSP.length===0 || certOrariErrati.length>0} onClick={stampaCertificatoSP}><I n="printer" s={11}/> Stampa certificato</button>
                 </div>
               </div>
             )}
