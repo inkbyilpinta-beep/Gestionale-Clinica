@@ -52,37 +52,34 @@ NB: ogni passo che tocca lo schema va fatto con cautela e mostrato a Michele pri
 ## Login & ruoli
 - Login FUNZIONANTE, con distinzione di ruolo (admin vede più cose). Backend protetto con `requireRole('admin')` sulle scritture di configurazione.
 
-## ====== DA FARE — WhatsApp Reminder (SendApp.ai) ======
-Il codice backend è COMPLETO e pronto. Manca solo la configurazione su SendApp.ai.
+## ====== WhatsApp Reminder — OpenWA (ATTIVO dal 2026-11-09) ======
+SendApp.ai/Meta è stato **dismesso il 2026-11-09** e sostituito da **OpenWA** (WhatsApp self-hosted sul server).
+Il vecchio codice SendApp è rimasto **commentato** in `backend/src/cron/jobs.js` e `backend/src/routes/webhook.js` (non gira).
 
-**Credenziali (valori SOLO nel .env, mai qui):**
-- `SENDAPP_APIKEY=<vedi .env>`
-- `SENDAPP_TOKEN=<vedi .env>`
-- `SENDAPP_TEMPLATE_NAME=DA_CONFIGURARE` ← da aggiornare dopo approvazione
-- `SENDAPP_WEBHOOK_VERIFY_TOKEN=<vedi .env>`
+**Pezzi coinvolti:**
+- `backend/src/services/openwa.js` → invio messaggi (`inviaWhatsApp`) verso OpenWA locale.
+- `backend/src/services/reminders.js` → `preparaRemindersDomani` (crea la bozza), `eseguiBozzaReminder` (invia), `rifiutaBozzaReminder`. Testo del messaggio in `costruisciTesto`.
+- `backend/src/routes/webhook.js` → `POST /api/webhook/openwa`: risposte dei pazienti. Firma HMAC verificata con `OPENWA_WEBHOOK_SECRET` (se manca → scarta tutto, fail-closed).
+- `backend/src/routes/interno.js` → `/api/interno/*`: rotte usate SOLO dal bot Telegram segretario (Jarvis), protette da `SEGRETARIO_INTERNAL_TOKEN`.
+- Agente IA pazienti (porta locale, `AGENTE_PAZIENTI_URL`) → classifica le risposte in linguaggio naturale.
+- Bot Telegram Jarvis: `/home/agenti/team-agenti/centralino` (PM2 utente `agenti`), comandi `/reminder`, `/ping`, `/oggi`.
 
-**Passi da completare (in ordine) — Michele li fa sul pannello SendApp.ai:**
-1. **Upgrade piano** su app.sendapp.ai → sbloccare accesso API
-2. **Collegare numero WhatsApp Business** → creare istanza Meta nel pannello
-3. **Creare template** con questo testo esatto (categoria: Utility, lingua: Italiano):
-   ```
-   Ciao {{1}}! 🦷 Ti ricordiamo l'appuntamento {{2}} alle {{3}} presso {{4}}.
-   Rispondi:
-   ✅ SI per confermare
-   ❌ NO per cancellare
-   Grazie!
-   ```
-4. **Aspettare approvazione Meta** (1-3 giorni lavorativi)
-5. **Configurare webhook in SendApp** → URL: `http://178.105.124.120/api/webhook/whatsapp`, verify token: quello di `SENDAPP_WEBHOOK_VERIFY_TOKEN` nel .env
-6. **Aggiornare SENDAPP_TEMPLATE_NAME nel .env** con il nome del template approvato, poi `pm2 restart gestionale-backend`
+**Variabili nel `.env` del backend** (valori SOLO lì, mai in questo file):
+`OPENWA_URL`, `OPENWA_API_KEY`, `OPENWA_SESSION_ID`, `OPENWA_WEBHOOK_SECRET`, `SEGRETARIO_INTERNAL_TOKEN`, `AGENTE_PAZIENTI_URL`, `TELEGRAM_TOKEN_SEGRETARIO`, `TELEGRAM_OWNER_ID`.
+Le vecchie `SENDAPP_*` sono inutilizzate.
 
-**Come funziona una volta attivo:**
-- Ogni giorno alle 10:00 → reminder automatico WA a tutti gli appuntamenti del giorno dopo
-- Appuntamento → stato `incerto` (agenda arancione "Att. conferma")
-- Paziente risponde SI → `confermato` (verde) + notifica admin
-- Paziente risponde NO → `cancellato` + notifica admin slot libero
-- Nessuna risposta → rimane `incerto` = non confermato in agenda
-- Tasto "Reminder" manuale in agenda per inviarlo subito senza aspettare il cron
+**Come funziona (niente parte senza l'ok di Michele):**
+1. **Ogni sera alle 18:00** (Europe/Rome) il cron prepara la **bozza** dei reminder per domani: solo appuntamenti non cancellati/no-show/completati, non ancora avvisati, con telefono **e `consenso_whatsapp = true`**. Salvata in `bozze_reminder`.
+2. Michele riceve la bozza su **Telegram** con i bottoni **✅ Approva e invia / ❌ Rifiuta**. Si può generare a mano con `/reminder` su Jarvis.
+3. Approvata → messaggio inviato via OpenWA; l'appuntamento diventa `incerto` ("Att. conferma" in agenda) con `reminder_inviato = true`.
+4. Risposta del paziente → l'agente IA ne capisce l'intento:
+   - **conferma** → `confermato` + notifica;
+   - **domanda** → l'IA risponde al paziente (unico caso in cui l'IA scrive da sola);
+   - **annulla / sposta** → NON cambia nulla: crea una **proposta** in `proposte_riprogrammazione` (nuovo slot + miglior candidato dalla lista d'attesa per lo slot liberato) e la manda su Telegram con **Approva / Rifiuta**;
+   - **non chiara** → solo notifica su Telegram, da gestire a mano.
+5. Nessuna risposta → resta `incerto` (non confermato) in agenda.
+
+**Problemi noti aperti:** Jarvis a volte risponde in ritardo a `/reminder` e `/ping` (causa non trovata). La sincronizzazione Google Calendar di Jarvis creava l'impegno solo su Notion (da verificare).
 
 ## ====== DA FARE — Connettere pagine ancora su dati mock ======
 Queste pagine admin usano ancora dati fittizi (costanti PAZIENTI/PREVENTIVI/etc.):

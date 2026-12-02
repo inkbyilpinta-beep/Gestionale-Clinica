@@ -875,6 +875,19 @@ const altTesto = (desc, altImp, base) => {
   return '';
 };
 
+// Range totale di un preventivo salvato: voci comuni + opzione accettata (o la prima).
+// Senza voci incerte restituisce [totale, totale] (identico a prima).
+const rangePreventivo = (pr) => {
+  const voci = pr?.voci || [];
+  if (!voci.some(v => v.alt_descrizione)) { const t = Number(pr?.totale) || 0; return [t, t]; }
+  const opBase = pr.opzione_accettata || (pr.opzioni || ['A'])[0];
+  return voci.filter(v => !v.opzione || v.opzione === opBase).reduce(([a, b], v) => {
+    const [x, y] = v.opzione ? [Number(v.importo) || 0, Number(v.importo) || 0] : rangeVoce(v.importo, v.alt_descrizione, v.alt_importo);
+    return [a + x, b + y];
+  }, [0, 0]);
+};
+const totPreventivoTxt = (pr) => { const [a, b] = rangePreventivo(pr); return fmtRangeIt(a, b); };
+
 // Riga HTML di una voce di preventivo per la stampa (con eventuale incertezza sotto)
 const escHtml = (x) => String(x ?? '').replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
 const vRigaStampa = (v) => {
@@ -1966,7 +1979,8 @@ function RiunitoPage({ utenteAuth }) {
     const totComuneMin = vociComuni.reduce((s,v)=>s+Math.min(Number(v.importo),v.alt_importo!=null?Number(v.alt_importo):Number(v.importo)),0);
     const totComuneMax = vociComuni.reduce((s,v)=>s+Math.max(Number(v.importo),v.alt_importo!=null?Number(v.alt_importo):Number(v.importo)),0);
     const hasAltComune = vociComuni.some(v=>v.alt_descrizione);
-    const fmtRange = (min,max) => min===max ? `€${min.toFixed(2)}` : `€${min.toFixed(2)} – €${max.toFixed(2)}`;
+    const eur2 = (n) => '€' + Number(n).toLocaleString('it-IT',{minimumFractionDigits:2,maximumFractionDigits:2});
+    const fmtRange = (min,max) => Math.abs(min-max)<0.005 ? eur2(min) : `da ${eur2(min)} a ${eur2(max)}`;
 
     let presBody = '';
     if (multiOp) {
@@ -2015,10 +2029,14 @@ function RiunitoPage({ utenteAuth }) {
       svgHtml = clone.outerHTML;
     }
 
-    const tot = Number(prev.totale);
-    const totAnt = tot * 0.90, scAnt = tot * 0.10;
-    const totRat = tot * 0.95;
-    const r1 = totRat*0.30, r2 = totRat*0.30, r3 = totRat*0.40;
+    // Base dei pagamenti: comune + opzione accettata (o la prima).
+    // Con voci incerte gli importi diventano un range min–max; senza, identico a prima (prev.totale).
+    const opBase = prev.opzione_accettata || (prev.opzioni||['A'])[0];
+    const opBaseSpec = allVoci.filter(v=>v.opzione===opBase).reduce((s,v)=>s+Number(v.importo),0);
+    const hasIncerte = allVoci.some(v=>v.alt_descrizione);
+    const pMin = hasIncerte ? totComuneMin + opBaseSpec : Number(prev.totale);
+    const pMax = hasIncerte ? totComuneMax + opBaseSpec : Number(prev.totale);
+    const pg = (k) => fmtRange(pMin*k, pMax*k);
 
     const w = window.open("", "_blank", "width=750,height=850");
     if (!w) { alert("Il browser ha bloccato il popup. Consenti i popup per questo sito e riprova."); return; }
@@ -2059,9 +2077,9 @@ function RiunitoPage({ utenteAuth }) {
           <div class="op-title">Pagamento anticipato <span class="sc-badge">−10%</span></div>
           <div class="op-sub">Pagamento integrale alla firma del preventivo</div>
         </div>
-        <div class="op-tot">€${totAnt.toFixed(2)}</div>
+        <div class="op-tot">${pg(0.90)}</div>
       </div>
-      <div style="font-size:11px;color:#777">Risparmio: <strong>€${scAnt.toFixed(2)}</strong> rispetto al totale di listino</div>
+      <div style="font-size:11px;color:#777">Risparmio: <strong>${pg(0.10)}</strong> rispetto al totale di listino</div>
       <div class="firma-riga">☐ &nbsp;Accetto questa modalità &nbsp;&nbsp; Firma: _______________________ &nbsp;&nbsp; Data: ___________</div>
     </div>
     <div class="opzione">
@@ -2071,12 +2089,12 @@ function RiunitoPage({ utenteAuth }) {
           <div class="op-title">Pagamento rateizzato <span class="sc-badge">−5%</span></div>
           <div class="op-sub">Pagamento in tre rate secondo il piano di cura</div>
         </div>
-        <div class="op-tot">€${totRat.toFixed(2)}</div>
+        <div class="op-tot">${pg(0.95)}</div>
       </div>
       <table class="rate-table" style="margin-top:6px"><tbody>
-        <tr><td>30% — Acconto alla firma del preventivo</td><td class="rate-imp">€${r1.toFixed(2)}</td></tr>
-        <tr><td>30% — A metà piano di cura</td><td class="rate-imp">€${r2.toFixed(2)}</td></tr>
-        <tr><td>40% — A due sedute dalla fine</td><td class="rate-imp">€${r3.toFixed(2)}</td></tr>
+        <tr><td>30% — Acconto alla firma del preventivo</td><td class="rate-imp">${pg(0.95*0.30)}</td></tr>
+        <tr><td>30% — A metà piano di cura</td><td class="rate-imp">${pg(0.95*0.30)}</td></tr>
+        <tr><td>40% — A due sedute dalla fine</td><td class="rate-imp">${pg(0.95*0.40)}</td></tr>
       </tbody></table>
       <div class="firma-riga">☐ &nbsp;Accetto questa modalità &nbsp;&nbsp; Firma: _______________________ &nbsp;&nbsp; Data: ___________</div>
     </div>
@@ -2087,7 +2105,7 @@ function RiunitoPage({ utenteAuth }) {
           <div class="op-title">Pagamento a prestazione</div>
           <div class="op-sub">Saldo dovuto al termine di ogni singola seduta — nessuna scontistica applicata</div>
         </div>
-        <div class="op-tot">€${tot.toFixed(2)}</div>
+        <div class="op-tot">${pg(1)}</div>
       </div>
       <div class="firma-riga">☐ &nbsp;Accetto questa modalità &nbsp;&nbsp; Firma: _______________________ &nbsp;&nbsp; Data: ___________</div>
     </div>` : ''}
@@ -2166,7 +2184,7 @@ function RiunitoPage({ utenteAuth }) {
                   <tr key={pr.id} className="clickable" onClick={()=>{ caricaPazDiretto({id:pr.paziente_id}); setViewR("agenda"); }}>
                     <td className="font-bold">{pr.paziente_nome}</td>
                     <td className="text-sm" data-label="Data">{pr.created_at?new Date(pr.created_at).toLocaleDateString("it-IT"):"—"}</td>
-                    <td className="text-sm font-bold" data-label="Totale">€{Number(pr.totale||0).toLocaleString("it")}</td>
+                    <td className="text-sm font-bold" data-label="Totale">{totPreventivoTxt(pr)}</td>
                     <td data-label="Stato"><span className={`badge ${pr.stato==="accettato"?"bg-green":pr.stato==="rifiutato"?"bg-red":""}`}>{pr.stato||"in_attesa"}</span></td>
                     <td onClick={e=>e.stopPropagation()} style={{display:'flex',gap:6,justifyContent:'flex-end'}}>
                       <button className="btn btn-sm btn-secondary" onClick={()=>{ caricaPazDiretto({id:pr.paziente_id}); setViewR("agenda"); }}>Apri paziente</button>
@@ -3202,7 +3220,7 @@ function Dashboard({ pazienti, preventivi, vendite, recallList, prevScaduti, not
                       <tr key={pr.id}>
                         <td><strong>{pr.paziente_nome}</strong></td>
                         <td><span className="badge bg-red">{daysAgo(pr.created_at)}gg</span></td>
-                        <td><strong>€{Number(pr.totale).toLocaleString("it")}</strong></td>
+                        <td><strong>{totPreventivoTxt(pr)}</strong></td>
                       </tr>
                     ))}
                   {prevScaduti.length===0 && <tr><td colSpan={3} className="empty">Nessun preventivo scaduto</td></tr>}
@@ -4383,7 +4401,8 @@ function SchedaPaz({ pazienteId, onBack, inlineMode=false }) {
     const totComuneMin = vociComuni.reduce((s,v)=>s+Math.min(Number(v.importo),v.alt_importo!=null?Number(v.alt_importo):Number(v.importo)),0);
     const totComuneMax = vociComuni.reduce((s,v)=>s+Math.max(Number(v.importo),v.alt_importo!=null?Number(v.alt_importo):Number(v.importo)),0);
     const hasAltComune = vociComuni.some(v=>v.alt_descrizione);
-    const fmtRange = (min,max) => min===max ? `€${min.toFixed(2)}` : `€${min.toFixed(2)} – €${max.toFixed(2)}`;
+    const eur2 = (n) => '€' + Number(n).toLocaleString('it-IT',{minimumFractionDigits:2,maximumFractionDigits:2});
+    const fmtRange = (min,max) => Math.abs(min-max)<0.005 ? eur2(min) : `da ${eur2(min)} a ${eur2(max)}`;
 
     let presBody = '';
     if (multiOp) {
@@ -4439,10 +4458,14 @@ function SchedaPaz({ pazienteId, onBack, inlineMode=false }) {
       svgHtml = clone.outerHTML;
     }
 
-    const tot = Number(prev.totale);
-    const totAnt = tot*0.90, scAnt = tot*0.10;
-    const totRat = tot*0.95;
-    const r1=totRat*0.30, r2=totRat*0.30, r3=totRat*0.40;
+    // Base dei pagamenti: comune + opzione accettata (o la prima).
+    // Con voci incerte gli importi diventano un range min–max; senza, identico a prima (prev.totale).
+    const opBase = prev.opzione_accettata || (prev.opzioni||['A'])[0];
+    const opBaseSpec = allVoci.filter(v=>v.opzione===opBase).reduce((s,v)=>s+Number(v.importo),0);
+    const hasIncerte = allVoci.some(v=>v.alt_descrizione);
+    const pMin = hasIncerte ? totComuneMin + opBaseSpec : Number(prev.totale);
+    const pMax = hasIncerte ? totComuneMax + opBaseSpec : Number(prev.totale);
+    const pg = (k) => fmtRange(pMin*k, pMax*k);
 
     const w = window.open('', '_blank', 'width=750,height=850');
     if (!w) { alert('Consenti i popup per questo sito e riprova.'); return; }
@@ -4482,9 +4505,9 @@ function SchedaPaz({ pazienteId, onBack, inlineMode=false }) {
           <div class="op-title">Pagamento anticipato <span class="sc-badge">−10%</span></div>
           <div class="op-sub">Pagamento integrale alla firma del preventivo</div>
         </div>
-        <div class="op-tot">€${totAnt.toFixed(2)}</div>
+        <div class="op-tot">${pg(0.90)}</div>
       </div>
-      <div style="font-size:11px;color:#777">Risparmio: <strong>€${scAnt.toFixed(2)}</strong> rispetto al totale di listino</div>
+      <div style="font-size:11px;color:#777">Risparmio: <strong>${pg(0.10)}</strong> rispetto al totale di listino</div>
       <div class="firma-riga">☐ &nbsp;Accetto questa modalità &nbsp;&nbsp; Firma: _______________________ &nbsp;&nbsp; Data: ___________</div>
     </div>
     <div class="opzione">
@@ -4494,12 +4517,12 @@ function SchedaPaz({ pazienteId, onBack, inlineMode=false }) {
           <div class="op-title">Pagamento rateizzato <span class="sc-badge">−5%</span></div>
           <div class="op-sub">Pagamento in tre rate secondo il piano di cura</div>
         </div>
-        <div class="op-tot">€${totRat.toFixed(2)}</div>
+        <div class="op-tot">${pg(0.95)}</div>
       </div>
       <table class="rate-table" style="margin-top:6px"><tbody>
-        <tr><td>30% — Acconto alla firma del preventivo</td><td class="rate-imp">€${r1.toFixed(2)}</td></tr>
-        <tr><td>30% — A metà piano di cura</td><td class="rate-imp">€${r2.toFixed(2)}</td></tr>
-        <tr><td>40% — A due sedute dalla fine</td><td class="rate-imp">€${r3.toFixed(2)}</td></tr>
+        <tr><td>30% — Acconto alla firma del preventivo</td><td class="rate-imp">${pg(0.95*0.30)}</td></tr>
+        <tr><td>30% — A metà piano di cura</td><td class="rate-imp">${pg(0.95*0.30)}</td></tr>
+        <tr><td>40% — A due sedute dalla fine</td><td class="rate-imp">${pg(0.95*0.40)}</td></tr>
       </tbody></table>
       <div class="firma-riga">☐ &nbsp;Accetto questa modalità &nbsp;&nbsp; Firma: _______________________ &nbsp;&nbsp; Data: ___________</div>
     </div>
@@ -4510,7 +4533,7 @@ function SchedaPaz({ pazienteId, onBack, inlineMode=false }) {
           <div class="op-title">Pagamento a prestazione</div>
           <div class="op-sub">Saldo dovuto al termine di ogni singola seduta — nessuna scontistica applicata</div>
         </div>
-        <div class="op-tot">€${tot.toFixed(2)}</div>
+        <div class="op-tot">${pg(1)}</div>
       </div>
       <div class="firma-riga">☐ &nbsp;Accetto questa modalità &nbsp;&nbsp; Firma: _______________________ &nbsp;&nbsp; Data: ___________</div>
     </div>` : ''}
@@ -5317,7 +5340,7 @@ function SchedaPaz({ pazienteId, onBack, inlineMode=false }) {
                 const opSpec = voci.filter(v=>v.opzione===op).reduce((s,v)=>s+Number(v.importo),0);
                 return { min: totComuneMin+opSpec, max: totComuneMax+opSpec };
               };
-              const fmtRange = ({min,max}) => min===max ? `€${min.toFixed(2)}` : `€${min.toFixed(2)} – €${max.toFixed(2)}`;
+              const fmtRange = ({min,max}) => fmtRangeIt(min,max);
               return (
                 <div key={pr.id} style={{borderBottom:'1px solid var(--border)',padding:'12px 16px'}}>
                   <div style={{display:'flex',alignItems:'flex-start',gap:12}}>
@@ -5953,7 +5976,7 @@ function SchedaPaz({ pazienteId, onBack, inlineMode=false }) {
                   <div key={pr.id} style={{display:'flex',alignItems:'center',justifyContent:'space-between',padding:'10px 14px',borderRadius:8,border:'1px solid var(--border)',background:'var(--surface2)'}}>
                     <div>
                       <div style={{fontSize:13,fontWeight:600}}>Preventivo del {new Date(pr.created_at).toLocaleDateString('it-IT')}</div>
-                      <div style={{fontSize:11,color:'var(--text3)'}}>€{Number(pr.totale||0).toFixed(2)} · {pr.stato}</div>
+                      <div style={{fontSize:11,color:'var(--text3)'}}>{totPreventivoTxt(pr)} · {pr.stato}</div>
                     </div>
                     <button className="btn btn-secondary btn-sm" onClick={()=>stampaPreventivo(pr)}><I n="printer" s={12}/> Stampa</button>
                   </div>
@@ -8617,7 +8640,7 @@ function PreventiviPage({ preventivi, prevScaduti, onUpdate, onDelete }) {
                     <td><strong>{pr.paziente_nome}</strong>{pr.paziente_telefono&&<div className="text-xs-muted">{pr.paziente_telefono}</div>}</td>
                     <td className="text-sm" data-label="Data">{pr.created_at ? new Date(pr.created_at).toLocaleDateString("it-IT") : "—"}</td>
                     <td data-label="Attesa">{pr.stato==="in_attesa"?<span className={`badge ${giorni>7?"bg-red":giorni>3?"bg-orange":"bg-gray"}`}>{giorni}gg</span>:<span className="text-xs-muted">—</span>}</td>
-                    <td data-label="Totale"><strong>€{Number(pr.totale).toLocaleString("it")}</strong></td>
+                    <td data-label="Totale"><strong>{totPreventivoTxt(pr)}</strong></td>
                     <td data-label="Stato"><select className="form-select" style={{width:"auto",fontSize:11.5,padding:"3px 7px"}} value={pr.stato} onChange={e=>onUpdate({...pr,stato:e.target.value})}><option value="in_attesa">In attesa</option><option value="accettato">Accettato</option><option value="rifiutato">Rifiutato</option></select></td>
                     <td data-label="WhatsApp">
                       {pr.stato==="in_attesa" && (
