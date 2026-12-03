@@ -1025,6 +1025,14 @@ function IncertoPicker({ prezzo, prestazione, listino, altDescrizione, altImport
 // più prestazioni allo stesso appuntamento, oltre a quella "principale" già
 // selezionata — così in agenda si vede a colpo d'occhio tutto ciò che il
 // paziente deve fare in quello slot.
+// Denti in numerazione FDI, nell'ordine in cui si guardano in bocca (superiore 1.8→2.8, inferiore 4.8→3.8)
+const DENTI_FDI_RIGHE = [
+  [18,17,16,15,14,13,12,11,21,22,23,24,25,26,27,28],
+  [48,47,46,45,44,43,42,41,31,32,33,34,35,36,37,38],
+].map(r=>r.map(n=>`${String(n)[0]}.${String(n)[1]}`));
+const DENTI_FDI_ORDINE = DENTI_FDI_RIGHE.flat();
+const ordinaDentiFDI = (arr) => [...arr].sort((a,b)=>DENTI_FDI_ORDINE.indexOf(a)-DENTI_FDI_ORDINE.indexOf(b));
+
 function ExtraPrestazioniPicker({ listino, value, onChange, excludeId, label='Altre prestazioni' }) {
   const [q, setQ] = useState('');
   const [focus, setFocus] = useState(false);
@@ -4638,9 +4646,13 @@ function SchedaPaz({ pazienteId, onBack, inlineMode=false }) {
         };
       });
     // Voci manuali (protesica per opzione)
-    const manualiVoci = nuovoPrev.voci.filter(v=>v.descrizione).map(v=>({
-      descrizione: v.descrizione, importo: parseFloat(v.importo)||0, opzione: v.opzione||null
-    }));
+    // Se la voce ha denti scelti → una riga per dente, con il dente nel nome (come nel piano di cura)
+    const manualiVoci = nuovoPrev.voci.filter(v=>v.descrizione).flatMap(v=>{
+      const base = { importo: parseFloat(v.importo)||0, opzione: v.opzione||null };
+      const denti = ordinaDentiFDI(v.denti||[]);
+      return denti.length ? denti.map(d=>({ ...base, descrizione: `${v.descrizione} — ${d}` }))
+                          : [{ ...base, descrizione: v.descrizione }];
+    });
     const voci = [...pianoVoci, ...manualiVoci];
     if (!voci.length) return;
     setSaving(true);
@@ -6349,6 +6361,10 @@ function SchedaPaz({ pazienteId, onBack, inlineMode=false }) {
           const vs=[...nuovoPrev.voci]; vs[globalIdx]={...vs[globalIdx],[field]:val};
           setNuovoPrev(p=>({...p,voci:vs}));
         };
+        const toggleDenteOp = (idx, d) => {
+          const cur = voceOpTab[idx].denti || [];
+          updateVoceOp(idx, 'denti', cur.includes(d) ? cur.filter(x=>x!==d) : [...cur, d]);
+        };
         // Listino filtrato per la tab opzione attiva
         const listinoFiltrato = prevListinoQ
           ? listino.filter(l=>l.attivo!==false && (l.descrizione.toLowerCase().includes(prevListinoQ.toLowerCase())||(l.codice||'').toLowerCase().includes(prevListinoQ.toLowerCase()))).slice(0,20)
@@ -6495,22 +6511,58 @@ function SchedaPaz({ pazienteId, onBack, inlineMode=false }) {
                 {voceOpTab.length===0 && (
                   <div style={{color:'var(--text3)',fontSize:12,marginBottom:8}}>Cerca e seleziona una prestazione dal listino</div>
                 )}
-                {voceOpTab.map((v,i)=>(
-                  <div key={i} style={{display:'flex',alignItems:'center',gap:8,marginBottom:7,
-                    padding:'7px 10px',borderRadius:6,border:'1px solid var(--border)',background:'var(--surface)'}}>
-                    <span style={{flex:1,fontSize:13}}>{v.descrizione}</span>
-                    <input type="number" className="form-input" style={{width:90,textAlign:'right',fontSize:12}}
-                      value={v.importo} placeholder="€"
-                      onChange={e=>updateVoceOp(i,'importo',e.target.value)}/>
-                    <button className="btn btn-ghost btn-icon btn-sm" onClick={()=>removeVoceOp(i)}><I n="x" s={12}/></button>
+                {voceOpTab.map((v,i)=>{
+                  const denti = ordinaDentiFDI(v.denti||[]);
+                  const unit = parseFloat(v.importo)||0;
+                  return (
+                  <div key={i} style={{marginBottom:7,padding:'7px 10px',borderRadius:6,border:'1px solid var(--border)',background:'var(--surface)'}}>
+                    <div style={{display:'flex',alignItems:'center',gap:8}}>
+                      <span style={{flex:1,fontSize:13}}>
+                        {v.descrizione}
+                        {denti.length>0 && <span style={{color:'var(--text3)'}}> — {denti.join(', ')}</span>}
+                      </span>
+                      <button className={`btn btn-sm ${v.dentiOpen?'btn-primary':'btn-secondary'}`} style={{fontSize:11,padding:'3px 8px'}}
+                        onClick={()=>updateVoceOp(i,'dentiOpen',!v.dentiOpen)}>
+                        🦷 Denti{denti.length>0?` (${denti.length})`:''}
+                      </button>
+                      <input type="number" className="form-input" style={{width:90,textAlign:'right',fontSize:12}}
+                        value={v.importo} placeholder="€" title={denti.length>1?'Prezzo per dente':''}
+                        onChange={e=>updateVoceOp(i,'importo',e.target.value)}/>
+                      <button className="btn btn-ghost btn-icon btn-sm" onClick={()=>removeVoceOp(i)}><I n="x" s={12}/></button>
+                    </div>
+                    {v.dentiOpen && (
+                      <div style={{marginTop:8,padding:'8px',background:'var(--surface2)',borderRadius:6}}>
+                        {DENTI_FDI_RIGHE.map((riga,ri)=>(
+                          <div key={ri} style={{display:'flex',justifyContent:'center',gap:3,marginBottom:ri===0?6:0,flexWrap:'wrap'}}>
+                            {riga.map((d,di)=>{
+                              const on = denti.includes(d);
+                              return (
+                                <button key={d} type="button" onClick={()=>toggleDenteOp(i,d)}
+                                  style={{width:34,height:28,fontSize:11,fontWeight:on?700:500,borderRadius:5,cursor:'pointer',
+                                    marginLeft:di===8?8:0,
+                                    border:on?'1.5px solid var(--accent)':'1px solid var(--border)',
+                                    background:on?'var(--accent)':'#fff',color:on?'#fff':'var(--text2)'}}>
+                                  {d}
+                                </button>
+                              );
+                            })}
+                          </div>
+                        ))}
+                        <div style={{fontSize:11,color:'var(--text3)',marginTop:6,textAlign:'center'}}>
+                          {denti.length===0 ? 'Nessun dente: la voce resta senza dente (es. arcata intera)'
+                            : <>{denti.length} {denti.length===1?'dente selezionato':'denti selezionati'} × {eurIt(unit)} = <strong>{eurIt(unit*denti.length)}</strong></>}
+                        </div>
+                      </div>
+                    )}
                   </div>
-                ))}
+                  );
+                })}
               </>)}
 
               {/* Totali per opzione */}
               <div style={{marginTop:16,borderTop:'1px solid var(--border)',paddingTop:12,display:'flex',gap:10,flexWrap:'wrap'}}>
                 {nuovoPrev.opzioni.map(op=>{
-                  const opSpec = nuovoPrev.voci.filter(v=>v.opzione===op).reduce((s,v)=>s+(parseFloat(v.importo)||0),0);
+                  const opSpec = nuovoPrev.voci.filter(v=>v.opzione===op).reduce((s,v)=>s+(parseFloat(v.importo)||0)*Math.max(1,(v.denti||[]).length),0);
                   return (
                     <div key={op} style={{fontSize:13,padding:'6px 12px',borderRadius:6,background:'var(--surface2)',
                       border:`1.5px solid ${opColors[op]||'#3b82f6'}`}}>
