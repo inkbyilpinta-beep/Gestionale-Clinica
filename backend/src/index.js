@@ -44,6 +44,7 @@ const consensiTemplateRoutes = require('./routes/consensi_template');
 const consensiEmessiRoutes   = require('./routes/consensi_emessi');
 const listaAttesaRoutes      = require('./routes/lista_attesa');
 const internoRoutes          = require('./routes/interno');
+const segreteriaRoutes       = require('./routes/segreteria');
 
 const app = express();
 const server = http.createServer(app);
@@ -96,6 +97,7 @@ app.use('/api/consensi-template', consensiTemplateRoutes);
 app.use('/api/consensi-emessi',   consensiEmessiRoutes);
 app.use('/api/lista-attesa',      listaAttesaRoutes);
 app.use('/api/interno',           internoRoutes);
+app.use('/api/segreteria',        segreteriaRoutes); // solo da 127.0.0.1 + SEGRETERIA_TOKEN (chat segretario via sardent)
 
 // Health check
 app.get('/health', (req, res) => res.json({ status: 'ok', timestamp: new Date().toISOString() }));
