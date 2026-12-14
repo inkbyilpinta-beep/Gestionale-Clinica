@@ -1033,6 +1033,19 @@ const DENTI_FDI_RIGHE = [
 const DENTI_FDI_ORDINE = DENTI_FDI_RIGHE.flat();
 const ordinaDentiFDI = (arr) => [...arr].sort((a,b)=>DENTI_FDI_ORDINE.indexOf(a)-DENTI_FDI_ORDINE.indexOf(b));
 
+// ── Pazienti: ricerca tollerante e controllo telefono (stesse regole del backend) ──
+const normTxtPaz = (t) => String(t||'').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g,'')
+  .replace(/['’]/g,'').replace(/[^a-z0-9 ]+/g,' ').replace(/\s+/g,' ').trim();
+// true se OGNI parola cercata compare in nome/cognome/CF (qualsiasi ordine) o, per i numeri, nel telefono
+const pazCorrisponde = (p, q) => {
+  const testo = normTxtPaz(`${p.nome||p.paziente_nome||''} ${p.cognome||p.paziente_cognome||''} ${p.cf||''}`);
+  const tel = String(p.telefono||'').replace(/\D/g,'');
+  const soloNum = /^[\d\s+\-.()/]+$/.test(String(q).trim());
+  if (soloNum) { const d = String(q).replace(/\D/g,'').replace(/^(0039|39)(?=\d{9,})/,''); return d.length>=4 && tel.includes(d); }
+  return normTxtPaz(q).split(' ').filter(Boolean).every(w => testo.includes(w));
+};
+const telValido = (t) => { const n = String(t||'').replace(/\D/g,'').length; return n>=9 && n<=15; };
+
 function ExtraPrestazioniPicker({ listino, value, onChange, excludeId, label='Altre prestazioni' }) {
   const [q, setQ] = useState('');
   const [focus, setFocus] = useState(false);
@@ -1330,8 +1343,10 @@ function RiunitoPage({ utenteAuth }) {
     if (pazSearchR.length < 2) { setPazListR([]); return; }
     clearTimeout(window._pazRTimer);
     window._pazRTimer = setTimeout(async () => {
+      const mio = window._pazRReq = (window._pazRReq||0) + 1;
       const r = await apiFetch(`/api/pazienti?search=${encodeURIComponent(pazSearchR)}`);
       const d = await r.json();
+      if (mio !== window._pazRReq) return; // arrivata una ricerca più recente: scarto questa
       setPazListR(Array.isArray(d) ? d.slice(0, 20) : []);
     }, 300);
   }, [pazSearchR, viewR]);
@@ -1545,11 +1560,16 @@ function RiunitoPage({ utenteAuth }) {
     filtраEImpostaApp(apps, nomeRiunitoRef.current);
   };
 
-  const cercaPazienti = async (q) => {
+  const cercaPazienti = (q) => {
     setPazSearch(q);
+    clearTimeout(window._pazFoundTimer);
+    const mio = window._pazFoundReq = (window._pazFoundReq||0) + 1;
     if (q.length < 2) { setPazFound([]); return; }
-    const r = await apiFetch(`/api/pazienti?search=${encodeURIComponent(q)}`);
-    if (r.ok) setPazFound(await r.json());
+    window._pazFoundTimer = setTimeout(async () => {
+      const r = await apiFetch(`/api/pazienti?search=${encodeURIComponent(q)}`);
+      if (mio !== window._pazFoundReq) return; // risposta superata da una ricerca più recente
+      if (r.ok) setPazFound(await r.json());
+    }, 250);
   };
 
   // Carica piano del paziente selezionato nel modal appuntamento
@@ -1797,6 +1817,7 @@ function RiunitoPage({ utenteAuth }) {
 
   const creaPaziente = async () => {
     if (!nuovoPazForm.nome || !nuovoPazForm.cognome) { setErr("Nome e cognome obbligatori"); return; }
+    if (!telValido(nuovoPazForm.telefono)) { setErr("Numero di telefono obbligatorio (almeno 9 cifre)"); return; }
     setSaving(true); setErr("");
     const r = await apiFetch("/api/pazienti", { method:"POST", body:JSON.stringify(nuovoPazForm) });
     if (r.ok) {
@@ -2345,7 +2366,7 @@ function RiunitoPage({ utenteAuth }) {
             </div>
             <div className="card-body">
               <div style={{display:"grid",gridTemplateColumns:"1fr 1fr",gap:10}}>
-                {[["Nome *","nome"],["Cognome *","cognome"],["Telefono","telefono"],["Email","email"],["Codice Fiscale","cf"]].map(([lbl,k])=>(
+                {[["Nome *","nome"],["Cognome *","cognome"],["Telefono *","telefono"],["Email","email"],["Codice Fiscale","cf"]].map(([lbl,k])=>(
                   <div key={k} className="form-group">
                     <label className="form-label">{lbl}</label>
                     <input className="form-input" value={nuovoPazForm[k]} onChange={e=>setNuovoPazForm(f=>({...f,[k]:k==="cf"?e.target.value.toUpperCase():e.target.value}))}/>
@@ -3284,8 +3305,10 @@ function PazientiPage({ onOpen }) {
   const carica = async (search = "") => {
     setLoading(true);
     const qs = search ? `?search=${encodeURIComponent(search)}` : "";
+    const mio = window._pazListReq = (window._pazListReq||0) + 1;
     const r = await apiFetch(`/api/pazienti${qs}`);
     const data = await r.json();
+    if (mio !== window._pazListReq) return;
     setPazienti(Array.isArray(data) ? data : []);
     setLoading(false);
   };
@@ -3299,7 +3322,8 @@ function PazientiPage({ onOpen }) {
   };
 
   const salva = async () => {
-    if (!form.nome || !form.cognome) return;
+    if (!form.nome || !form.cognome) { setErrAdd("Nome e cognome obbligatori"); return; }
+    if (!telValido(form.telefono)) { setErrAdd("Numero di telefono obbligatorio (almeno 9 cifre)"); return; }
     setSaving(true); setErrAdd("");
     const r = await apiFetch("/api/pazienti", { method:"POST", body:JSON.stringify(form) });
     const data = await r.json();
@@ -3350,14 +3374,16 @@ function PazientiPage({ onOpen }) {
   };
 
   const eseguiImportPaz = async () => {
-    let ok=0, dup=0, err=0;
+    let ok=0, dup=0, err=0; const senzaTel=[];
     setImportProg(0);
     for (let i=0; i<importRows.length; i++) {
-      const r = await apiFetch("/api/pazienti",{method:"POST",body:JSON.stringify(importRows[i])});
+      const row = importRows[i];
+      if (!telValido(row.telefono)) { senzaTel.push(`${row.cognome||''} ${row.nome||''}`.trim()); setImportProg(i+1); continue; }
+      const r = await apiFetch("/api/pazienti",{method:"POST",body:JSON.stringify(row)});
       if (r.ok) ok++; else if (r.status===409) dup++; else err++;
       setImportProg(i+1);
     }
-    setImportResult({ok,dup,err}); setImportProg(null); carica(q);
+    setImportResult({ok,dup,err,senzaTel}); setImportProg(null); carica(q);
   };
 
   return (
@@ -3384,6 +3410,7 @@ function PazientiPage({ onOpen }) {
             <div style={{padding:"8px 16px",background:"#DCFCE7",borderBottom:"1px solid #BBF7D0",fontSize:13,color:"#15803D",display:"flex",alignItems:"center",gap:12}}>
               <span>✓ Import Genya completato — {genyaRes.importati} nuovi · {genyaRes.aggiornati} aggiornati · {genyaRes.saltati} saltati</span>
               {genyaRes.errori?.length > 0 && <span style={{color:"#b91c1c"}}>⚠ {genyaRes.errori.length} errori</span>}
+              {genyaRes.senza_telefono > 0 && <span style={{color:"#b91c1c"}} title={(genyaRes.senza_telefono_nomi||[]).join(', ')}>📵 {genyaRes.senza_telefono} nuovi scartati perché senza telefono</span>}
               <button className="btn btn-ghost btn-sm btn-icon" style={{marginLeft:"auto"}} onClick={()=>setGenyaRes(null)}><I n="x" s={12}/></button>
             </div>
           )}
@@ -3435,6 +3462,8 @@ function PazientiPage({ onOpen }) {
                   <div>✅ Importati: <strong>{importResult.ok}</strong></div>
                   {importResult.dup>0 && <div>⚠️ Saltati: <strong>{importResult.dup}</strong></div>}
                   {importResult.err>0 && <div>❌ Errori: <strong>{importResult.err}</strong></div>}
+                  {importResult.senzaTel?.length>0 && <div style={{color:'#b91c1c'}}>📵 Scartati perché senza telefono: <strong>{importResult.senzaTel.length}</strong>
+                    <div style={{fontSize:11,maxHeight:90,overflowY:'auto',marginTop:3}}>{importResult.senzaTel.join(' · ')}</div></div>}
                 </div>
               </div>
             ) : (
@@ -3486,7 +3515,7 @@ function PazientiPage({ onOpen }) {
                 <div className="form-group"><label className="form-label">Cognome *</label><input className="form-input" value={form.cognome} onChange={e=>setForm({...form,cognome:e.target.value})} /></div>
               </div>
               <div className="form-row mb3">
-                <div className="form-group"><label className="form-label">Telefono</label><input className="form-input" value={form.telefono} onChange={e=>setForm({...form,telefono:e.target.value})} /></div>
+                <div className="form-group"><label className="form-label">Telefono *</label><input className="form-input" type="tel" value={form.telefono} onChange={e=>setForm({...form,telefono:e.target.value})} placeholder="es. 348 123 4567" /></div>
                 <div className="form-group"><label className="form-label">Email</label><input className="form-input" value={form.email} onChange={e=>setForm({...form,email:e.target.value})} /></div>
               </div>
               <div className="form-row mb3">
@@ -4585,8 +4614,10 @@ function SchedaPaz({ pazienteId, onBack, inlineMode=false }) {
 
   const salvaPaz = async () => {
     setSaving(true);
-    await apiFetch(`/api/pazienti/${pazienteId}`, { method:"PUT", body:JSON.stringify(form) });
-    setSaving(false); setEditMode(false); carica();
+    const r = await apiFetch(`/api/pazienti/${pazienteId}`, { method:"PUT", body:JSON.stringify(form) });
+    setSaving(false);
+    if (!r.ok) { const e = await r.json().catch(()=>({})); alert(e.error || 'Errore nel salvataggio'); return; }
+    setEditMode(false); carica();
   };
 
   const eliminaPaz = async () => {
@@ -4823,6 +4854,17 @@ function SchedaPaz({ pazienteId, onBack, inlineMode=false }) {
           <span style={{fontWeight:700,fontSize:16,flex:1}}>{paz.cognome} {paz.nome}</span>
           {paz.cf && <span className="badge bg-gray" style={{fontSize:11}}>{paz.cf}</span>}
           {paz.ultima_visita && <span className="badge bg-blue" style={{fontSize:11}}>Ultima visita: {new Date(paz.ultima_visita).toLocaleDateString('it-IT')}</span>}
+        </div>
+      )}
+      {/* Avviso telefono mancante/incompleto — visibile ogni volta che si apre la scheda */}
+      {!telValido(paz.telefono) && (
+        <div role="alert" style={{display:'flex',alignItems:'center',gap:10,padding:'10px 14px',marginBottom:12,borderRadius:8,
+          background:'#FEF2F2',border:'1.5px solid #DC2626',color:'#B91C1C',fontSize:13,fontWeight:600}}>
+          <span style={{fontSize:18}}>⚠</span>
+          <span style={{flex:1}}>
+            {String(paz.telefono||'').replace(/\D/g,'') ? `Numero di telefono incompleto (${paz.telefono})` : 'Numero di telefono mancante'}
+            <span style={{fontWeight:400}}> — necessario per reminder e comunicazioni. Aggiungilo con “Modifica”.</span>
+          </span>
         </div>
       )}
       {/* INFO STRIP */}
@@ -7379,8 +7421,10 @@ function AgendaPage({ onOpenPaz }) {
     if (pazSearch.length < 2) { setPazResults([]); return; }
     clearTimeout(window._pazAgTimer);
     window._pazAgTimer = setTimeout(async () => {
+      const mio = window._pazAgReq = (window._pazAgReq||0) + 1;
       const r = await apiFetch(`/api/pazienti?search=${encodeURIComponent(pazSearch)}`);
       const d = await r.json();
+      if (mio !== window._pazAgReq) return;
       setPazResults(Array.isArray(d) ? d.slice(0,6) : []);
     }, 300);
   }, [pazSearch]);
@@ -8946,7 +8990,7 @@ function ConsentiSection({ pazienteFisso, pazienti, onOpenPaz }) {
   }, [pazienteFisso?.id]);
 
   const pazientiFiltrati = pazQ.length>=2
-    ? (pazienti||[]).filter(p => `${p.cognome} ${p.nome}`.toLowerCase().includes(pazQ.toLowerCase())).slice(0,8)
+    ? (pazienti||[]).filter(p => pazCorrisponde(p, pazQ)).slice(0,8)
     : [];
 
   const targetPazBase = pazienteFisso || pazSel;
@@ -11462,7 +11506,7 @@ function PrescrLabForm({ pazienteId, prescrizioneId, onClose, onSaved }) {
   };
 
   const pazFiltrati = pazSearch.length > 1
-    ? pazientiList.filter(p=>`${p.cognome} ${p.nome}`.toLowerCase().includes(pazSearch.toLowerCase())).slice(0,8)
+    ? pazientiList.filter(p=>pazCorrisponde(p, pazSearch)).slice(0,8)
     : [];
 
   // ── MODALITÀ VIEW: riepilogo leggibile ─────────────────────────────────────

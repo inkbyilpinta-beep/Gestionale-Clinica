@@ -9,6 +9,17 @@ const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 10 
 const router = express.Router();
 router.use(auth);
 
+// ── Telefono: valido se ha da 9 a 15 cifre (spazi, +, trattini ammessi) ──
+const cifreTel = (t) => String(t || '').replace(/\D/g, '');
+const telefonoValido = (t) => { const n = cifreTel(t).length; return n >= 9 && n <= 15; };
+const MSG_TEL = 'Numero di telefono obbligatorio (almeno 9 cifre)';
+
+// ── Ricerca: testo normalizzato (minuscolo, senza accenti/apostrofi/simboli, spazi singoli) ──
+const normRicerca = (t) => String(t || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '')
+  .replace(/[^a-z0-9 ]+/g, ' ').replace(/\s+/g, ' ').trim();
+// Stessa normalizzazione lato SQL (unaccent + solo lettere/numeri; apostrofi tolti: D'Angelo → dangelo)
+const SQL_NORM = (expr) => `regexp_replace(regexp_replace(unaccent(lower(${expr})), '[''’]', '', 'g'), '[^a-z0-9]+', ' ', 'g')`;
+
 // GET /api/pazienti — lista con score, abbonamento, recall
 router.get('/', async (req, res) => {
   try {
@@ -26,15 +37,43 @@ router.get('/', async (req, res) => {
       WHERE p.id IS NOT NULL
     `;
     const params = [];
-    if (search) {
-      params.push(`%${search}%`);
-      sql += ` AND (p.nome ILIKE $${params.length} OR p.cognome ILIKE $${params.length} OR p.cf ILIKE $${params.length} OR p.telefono ILIKE $${params.length})`;
+    // Ricerca per parole: ogni parola deve comparire in nome, cognome, CF o telefono,
+    // in qualsiasi ordine ("mario rossi" = "rossi mario" = "ross mar"), ignorando accenti e apostrofi.
+    const grezzo = String(search || '');
+    // Solo numeri (anche con spazi, +, trattini, punti) → un'unica parola-telefono: "348 646 3702" → "3486463702"
+    const soloNumeri = /^[\d\s+\-.()/]+$/.test(grezzo.trim()) && grezzo.replace(/\D/g, '').length >= 4;
+    const parole = soloNumeri ? [grezzo.replace(/\D/g, '')]
+      : normRicerca(grezzo.replace(/['’]/g, '')).split(' ').filter(Boolean).slice(0, 6);
+    for (const w of parole) {
+      params.push(`%${w}%`);
+      const iTxt = params.length;
+      let cond = `${SQL_NORM(`COALESCE(p.nome,'') || ' ' || COALESCE(p.cognome,'') || ' ' || COALESCE(p.cf,'')`)} LIKE $${iTxt}`;
+      // Parola con 4+ cifre → cerca anche nel telefono (ignora spazi e prefisso 39)
+      let d = w.replace(/\D/g, '');
+      if (d.length >= 4 && d.length === w.length) {
+        if (d.length > 10 && d.startsWith('0039')) d = d.slice(4);
+        else if (d.length > 10 && d.startsWith('39')) d = d.slice(2);
+        params.push(`%${d}%`);
+        cond += ` OR regexp_replace(COALESCE(p.telefono,''),'[^0-9]','','g') LIKE $${params.length}`;
+      }
+      sql += ` AND (${cond})`;
     }
     if (score_min) {
       params.push(parseInt(score_min));
       sql += ` AND p.score >= $${params.length}`;
     }
-    sql += ` GROUP BY p.id ORDER BY p.cognome, p.nome`;
+    if (parole.length) {
+      // Pertinenza: prima chi ha il cognome che INIZIA con una parola cercata, poi il nome, poi il resto
+      params.push(parole);
+      const iP = params.length;
+      sql += ` GROUP BY p.id ORDER BY
+        CASE WHEN EXISTS (SELECT 1 FROM unnest($${iP}::text[]) w WHERE ${SQL_NORM('btrim(p.cognome)')} LIKE w || '%') THEN 0
+             WHEN EXISTS (SELECT 1 FROM unnest($${iP}::text[]) w WHERE ${SQL_NORM('btrim(p.nome)')} LIKE w || '%') THEN 1
+             ELSE 2 END,
+        btrim(p.cognome), btrim(p.nome)`;
+    } else {
+      sql += ` GROUP BY p.id ORDER BY btrim(p.cognome), btrim(p.nome)`;
+    }
     const result = await query(sql, params);
     res.json(result.rows);
   } catch (err) {
@@ -67,6 +106,7 @@ router.post('/', requireRole('admin','medico','assistente','riunito'), async (re
   try {
     const { nome, cognome, cf, data_nascita, telefono, email, note } = req.body;
     if (!nome || !cognome) return res.status(400).json({ error: 'Nome e cognome richiesti' });
+    if (!telefonoValido(telefono)) return res.status(400).json({ error: MSG_TEL });
 
     const result = await query(`
       INSERT INTO pazienti (nome, cognome, cf, data_nascita, telefono, email, note)
@@ -87,6 +127,15 @@ router.post('/', requireRole('admin','medico','assistente','riunito'), async (re
 router.put('/:id', requireRole('admin','medico','riunito'), async (req, res) => {
   try {
     const { nome, cognome, cf, data_nascita, telefono, email, note, ultima_visita } = req.body;
+    // Telefono: se scritto deve essere valido; se il paziente ne aveva uno valido non si può togliere.
+    // Chi non l'ha mai avuto può comunque salvare gli altri campi (581 pazienti storici senza numero).
+    if (cifreTel(telefono).length && !telefonoValido(telefono)) return res.status(400).json({ error: MSG_TEL });
+    if (!cifreTel(telefono).length) {
+      const prima = await query('SELECT telefono FROM pazienti WHERE id=$1', [req.params.id]);
+      if (prima.rows.length && telefonoValido(prima.rows[0].telefono)) {
+        return res.status(400).json({ error: 'Il numero di telefono non si può cancellare: correggilo invece di toglierlo' });
+      }
+    }
     const result = await query(`
       UPDATE pazienti SET
         nome=$1, cognome=$2, cf=$3, data_nascita=$4, telefono=$5,
@@ -181,7 +230,7 @@ router.post('/import', requireRole('admin'), upload.single('file'), async (req, 
       return null;
     };
 
-    let importati = 0, aggiornati = 0, saltati = 0, errori = [];
+    let importati = 0, aggiornati = 0, saltati = 0, errori = [], senza_telefono = [];
 
     for (const row of rows) {
       const nome    = col(row, 'nome', 'firstname', 'name');
@@ -216,6 +265,7 @@ router.post('/import', requireRole('admin'), upload.single('file'), async (req, 
               [nome, cognome, tel, email, data_nascita, cf.toUpperCase()]);
             aggiornati++;
           } else {
+            if (!telefonoValido(tel)) { senza_telefono.push(`${cognome||''} ${nome||''}`.trim()); continue; }
             await query(`INSERT INTO pazienti (nome,cognome,cf,telefono,email,data_nascita)
               VALUES ($1,$2,$3,$4,$5,$6)`,
               [nome||'', cognome||'', cf.toUpperCase(), tel, email, data_nascita]);
@@ -225,6 +275,7 @@ router.post('/import', requireRole('admin'), upload.single('file'), async (req, 
           // Senza CF: inserisci solo se non esiste già nome+cognome
           const dup = await query(`SELECT id FROM pazienti WHERE LOWER(nome)=LOWER($1) AND LOWER(cognome)=LOWER($2)`, [nome||'', cognome||'']);
           if (dup.rows.length) { saltati++; continue; }
+          if (!telefonoValido(tel)) { senza_telefono.push(`${cognome||''} ${nome||''}`.trim()); continue; }
           await query(`INSERT INTO pazienti (nome,cognome,telefono,email,data_nascita) VALUES ($1,$2,$3,$4,$5)`,
             [nome||'', cognome||'', tel, email, data_nascita]);
           importati++;
@@ -234,7 +285,8 @@ router.post('/import', requireRole('admin'), upload.single('file'), async (req, 
       }
     }
 
-    res.json({ importati, aggiornati, saltati, errori: errori.slice(0, 10), totale_righe: rows.length });
+    res.json({ importati, aggiornati, saltati, errori: errori.slice(0, 10), totale_righe: rows.length,
+               senza_telefono: senza_telefono.length, senza_telefono_nomi: senza_telefono.slice(0, 50) });
   } catch (err) {
     console.error('[Import Genya]', err);
     res.status(500).json({ error: 'Errore parsing file: ' + err.message });
